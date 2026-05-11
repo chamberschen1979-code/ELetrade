@@ -1,0 +1,9 @@
+{
+    "model_mode": "custom",
+    "delta_t_threshold": 2.0,
+    "t_max_threshold": 30.0,
+    "ssi_effective_rain": 1.0,
+    "ssi_days_window": 3,
+    "rad_threshold_weak": 17.0,
+    "rad_threshold_strong": 19.0
+}
