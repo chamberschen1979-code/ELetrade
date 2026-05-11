@@ -82,17 +82,31 @@ def run_backtest(station_id: str, start_date: datetime, end_date: datetime) -> t
     
     # 查询送端站点（临沧/普洱）的数据
     query_supply = """
-        SELECT ref_date, rad_actual, precip_actual, D1_price, DA_price, RT_price
+        SELECT ref_date, rad_actual, precip_actual, D1_price_T_minus_2, DA_price, RT_price
         FROM yoy_reference
         WHERE station_id = ? AND ref_date BETWEEN ? AND ?
         ORDER BY ref_date
     """
     
-    # 查询受端站点（广州）的天气数据（用于熔断判断）
-    query_demand = """
+    # 获取受端站点（从数据库获取第一个受端站点）
+    def get_demand_station():
+        query = "SELECT station_id FROM locations WHERE role = 'demand' ORDER BY station_id LIMIT 1"
+        try:
+            with sqlite3.connect(DATABASE_PATH) as conn:
+                cursor = conn.cursor()
+                cursor.execute(query)
+                row = cursor.fetchone()
+                return row[0] if row else 'GZ'  # 默认广州
+        except Exception as e:
+            return 'GZ'  # 默认广州
+    
+    demand_station_id = get_demand_station()
+    
+    # 查询受端站点的天气数据（用于熔断判断）
+    query_demand = f"""
         SELECT ref_date, T_max_actual, T_avg_actual
         FROM yoy_reference
-        WHERE station_id = 'GZ' AND ref_date BETWEEN ? AND ?
+        WHERE station_id = ? AND ref_date BETWEEN ? AND ?
         ORDER BY ref_date
     """
     
@@ -105,11 +119,11 @@ def run_backtest(station_id: str, start_date: datetime, end_date: datetime) -> t
                 params=(pure_station_id, extended_start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
             )
             
-            # 获取受端（广州）数据用于熔断判断
+            # 获取受端数据用于熔断判断
             df_demand = pd.read_sql(
                 query_demand, 
                 conn, 
-                params=(extended_start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
+                params=(demand_station_id, extended_start_date.strftime('%Y-%m-%d'), end_date.strftime('%Y-%m-%d'))
             )
         
         # 合并送端和受端数据
@@ -127,28 +141,39 @@ def run_backtest(station_id: str, start_date: datetime, end_date: datetime) -> t
         if df.empty:
             return pd.DataFrame(), audit_info
         
+        # 获取配置参数
+        config = get_custom_params()
+        EFFECTIVE_RAIN = config['ssi_effective_rain']
+        SSI_DAYS_WINDOW = config['ssi_days_window']
+        
         # 计算每日决策
-        # 先计算SSI需要的前一天和前两天的降雨数据
-        df['precip_T_minus_1'] = df['precip_actual'].shift(1)  # 前一天的降雨量
-        df['precip_T_minus_2'] = df['precip_actual'].shift(2)  # 前两天的降雨量
+        # 根据配置的窗口天数，动态生成前N天的降雨数据
+        for day_offset in range(1, SSI_DAYS_WINDOW):
+            df[f'precip_T_minus_{day_offset}'] = df['precip_actual'].shift(day_offset)
         
-        # 计算SSI（3天窗口内>=2次有效降雨，且判定日必须下雨超过阈值）
-        EFFECTIVE_RAIN = get_custom_params()['ssi_effective_rain']
+        # 计算SSI（N天窗口内>=2次有效降雨，且判定日必须下雨超过阈值）
+        def calculate_ssi_base(row):
+            if pd.isna(row['precip_actual']) or row['precip_actual'] < EFFECTIVE_RAIN:
+                return 0
+            # 统计N天窗口内的有效降雨次数
+            precip_values = [row['precip_actual']]
+            for day_offset in range(1, SSI_DAYS_WINDOW):
+                val = row.get(f'precip_T_minus_{day_offset}')
+                if pd.notna(val):
+                    precip_values.append(val)
+            effective_count = sum(1 for p in precip_values if p >= EFFECTIVE_RAIN)
+            return 1 if effective_count >= 2 else 0
         
-        # SSI=1条件：
-        # 1. 当天下雨超过阈值
-        # 2. 3天窗口内（T-2, T-1, T）有>=2次有效降雨
-        # 即：当天下雨 +（前一天下雨 OR 前两天下雨）
-        df['ssi_base'] = df.apply(lambda row: 1 if pd.notna(row['precip_actual']) and row['precip_actual'] >= EFFECTIVE_RAIN and sum(1 for p in [row['precip_actual'], row['precip_T_minus_1'], row['precip_T_minus_2']] if pd.notna(p) and p >= EFFECTIVE_RAIN) >= 2 else 0, axis=1)
+        df['ssi_base'] = df.apply(calculate_ssi_base, axis=1)
         
-        # SSI延续逻辑：当ssi_base=1时，饱和状态持续3天（包括判定日当天）
+        # SSI延续逻辑：当ssi_base=1时，饱和状态持续N天（包括判定日当天）
         df['T日土壤饱和度(SSI)'] = 0
         ssi_active_until = -1  # 记录饱和状态持续到哪一天（索引）
         
         for i in range(len(df)):
-            # 如果当天触发饱和，重置延续计数器（持续到i+2，共3天：i, i+1, i+2）
+            # 如果当天触发饱和，重置延续计数器（持续到i + SSI_DAYS_WINDOW - 1，共N天）
             if df.loc[i, 'ssi_base'] == 1:
-                ssi_active_until = i + 2
+                ssi_active_until = i + SSI_DAYS_WINDOW - 1
             
             # 如果当前在饱和延续期内，SSI=1
             if i <= ssi_active_until:
@@ -158,7 +183,6 @@ def run_backtest(station_id: str, start_date: datetime, end_date: datetime) -> t
         df[['熔断风险', '决策判定', '决策仓位']] = df.apply(calculate_full_decision_with_ssi, axis=1, result_type='expand')
         
         # 计算收益相关字段
-        df['D1_price_T_minus_2'] = df['D1_price'].shift(2)  # 获取两天前的D1价格
         df['价差(D1-DA)'] = df.apply(lambda row: row['D1_price_T_minus_2'] - row['DA_price'] if pd.notna(row['D1_price_T_minus_2']) and pd.notna(row['DA_price']) else 0, axis=1)
         # 套利收益率 = (价差 / T-2日D1合约价) * 仓位比例 * 100%
         df['套利收益率(%)'] = df.apply(lambda row: (row['价差(D1-DA)'] / row['D1_price_T_minus_2'] * float(row['决策仓位'].replace('%', '')) / 100 * 100) if pd.notna(row['D1_price_T_minus_2']) and row['D1_price_T_minus_2'] != 0 else 0, axis=1)
@@ -280,15 +304,20 @@ def calculate_full_decision_with_ssi(row: pd.Series) -> tuple:
     # 使用已计算的SSI值（包含延续逻辑）
     ssi_value = row['T日土壤饱和度(SSI)']
     
-    # ΔT 计算
-    delta_T_max = calculate_delta_T(row['T_max_actual'], month)
+    # ΔT 计算（使用精确的日期，ΔT = 当天平均气温 - 30年当天平均气温）
+    day = date.day
+    delta_T_avg = calculate_delta_T(row['T_avg_actual'], month, day)
     
     # 熔断风险判断（仅平水期气温熔断和特殊日历熔断）
     # P0 风险层 - 气温熔断（仅平水期）
+    # 条件一：ΔT = 广州当天平均气温 - 广州30年当天平均气温 > ΔT阈值（默认2°C）
+    # 条件二：T_max > T_max阈值（默认30°C）
     meltdown_result = DemandMeltdownEngine.evaluate(
         month=month,
-        delta_T_max=delta_T_max,
-        T_max_forecast=row['T_max_actual']
+        delta_T_max=delta_T_avg,  # 使用平均气温计算的ΔT
+        T_max_forecast=row['T_max_actual'],
+        custom_delta_T_threshold=config.get('delta_t_threshold'),
+        custom_T_max_threshold=config.get('t_max_threshold')
     )
     
     # P0 风险层 - 特殊日历熔断（节假日复工）
@@ -334,13 +363,26 @@ def calculate_full_decision_with_ssi(row: pd.Series) -> tuple:
     return fuse_risk, decision_p, position
 
 
-def calculate_delta_T(T_max_actual: float, month: int) -> float:
-    """计算 ΔT（使用月度基准）"""
-    monthly_base = {
-        1: 18, 2: 19, 3: 23, 4: 27, 5: 31, 6: 33,
-        7: 34, 8: 34, 9: 32, 10: 29, 11: 25, 12: 20
+def calculate_delta_T(T_avg_actual: float, month: int, day: int = 15) -> float:
+    """计算 ΔT（使用数据库中的30年气候基准数据，ΔT = 当天平均气温 - 30年当天平均气温）"""
+    # 首先尝试从数据库获取精确的日基准
+    query = "SELECT T_avg_normal FROM climate_normals WHERE station_id = 'GZ' AND month = ? AND day = ?"
+    try:
+        with sqlite3.connect(DATABASE_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, (month, day))
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                return T_avg_actual - row[0]
+    except Exception as e:
+        pass
+    
+    # 如果数据库查询失败，使用月度基准作为后备（平均气温基准）
+    monthly_base_avg = {
+        1: 13, 2: 14, 3: 18, 4: 22, 5: 26, 6: 28,
+        7: 29, 8: 29, 9: 27, 10: 24, 11: 20, 12: 15
     }
-    return T_max_actual - monthly_base.get(month, 25)
+    return T_avg_actual - monthly_base_avg.get(month, 20)
 
 
 def is_calendar_risk(date_str: str) -> bool:

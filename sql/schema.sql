@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS yoy_reference (
     rad_actual          DECIMAL(5,1),                     -- 实测日辐射
     DA_price            DECIMAL(8,4),                     -- 日前电价 (元/kWh)
     D1_price_T_minus_2  DECIMAL(8,4),                    -- T-2 日的 D1 合约价
+    RT_price            DECIMAL(8,4),                     -- 实时节点电价 (元/kWh)
     spread              DECIMAL(8,4),                     -- D1 - 日前价差
     decision_made       VARCHAR(10),                      -- 当时的仓位决策
     profit_loss         DECIMAL(10,2),                    -- 当日盈亏

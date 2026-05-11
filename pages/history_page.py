@@ -2,7 +2,6 @@
 # 仅保留年份、月份、站点筛选，以及数据表和30年对比图
 
 import streamlit as st
-import streamlit.components.v1 as components
 import pandas as pd
 import sqlite3
 import plotly.graph_objects as go
@@ -212,7 +211,7 @@ def show_30year_chart(station_id, month_filter, year_filter):
 
         # 日期索引和标签
         df_normal['day_idx'] = df_normal.apply(
-            lambda row: day_index(row['month'], row['day']), axis=1
+            lambda row: day_index(int(row['month']), int(row['day'])), axis=1
         )
         df_normal['date_label'] = df_normal.apply(
             lambda row: f"{int(row['month'])}月{int(row['day'])}日", axis=1
@@ -236,11 +235,12 @@ def show_30year_chart(station_id, month_filter, year_filter):
         green_label = f'{current_year}年实测'
         if not df_current.empty:
             df_current['date'] = pd.to_datetime(df_current['ref_date'])
+            # 确保月份和日期转换为整数
             df_current['day_idx'] = df_current.apply(
-                lambda row: day_index(row['date'].month, row['date'].day), axis=1
+                lambda row: day_index(int(row['date'].month), int(row['date'].day)), axis=1
             )
             df_current['date_label'] = df_current.apply(
-                lambda row: f"{row['date'].month}月{row['date'].day}日", axis=1
+                lambda row: f"{int(row['date'].month)}月{int(row['date'].day)}日", axis=1
             )
             
             # 计算 ΔT：当年温度 - 30年基准温度

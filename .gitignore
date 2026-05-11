@@ -2,6 +2,7 @@
 
 # 数据库文件
 data/*.db
+data/*.sqlite
 
 # 导入文件归档
 data/imports/*

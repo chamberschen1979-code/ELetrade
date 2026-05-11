@@ -29,7 +29,7 @@ def save_price_data(station_id: str, date_str: str, data: dict):
                 # 更新现有记录，只更新价格字段
                 query = """
                     UPDATE yoy_reference
-                    SET DA_price = ?, D1_price = ?, RT_price = ?, notes = ?
+                    SET DA_price = ?, D1_price_T_minus_2 = ?, RT_price = ?, notes = ?
                     WHERE station_id = ? AND ref_date = ?
                 """
                 cursor.execute(query, (
@@ -44,7 +44,7 @@ def save_price_data(station_id: str, date_str: str, data: dict):
                 # 插入新记录
                 query = """
                     INSERT INTO yoy_reference
-                    (station_id, ref_date, DA_price, D1_price, RT_price, notes)
+                    (station_id, ref_date, DA_price, D1_price_T_minus_2, RT_price, notes)
                     VALUES (?, ?, ?, ?, ?, ?)
                 """
                 cursor.execute(query, (
@@ -86,12 +86,12 @@ def show_price_data(station_id, month_filter, year_filter):
     month = int(month_filter[:-1])
     
     query = """
-        SELECT station_id, ref_date, DA_price, D1_price, RT_price
+        SELECT station_id, ref_date, DA_price, D1_price_T_minus_2, RT_price
         FROM yoy_reference
-        WHERE station_id = ? 
-          AND strftime('%Y', ref_date) = ? 
+        WHERE station_id = ?
+          AND strftime('%Y', ref_date) = ?
           AND strftime('%m', ref_date) = ?
-          AND (DA_price IS NOT NULL OR D1_price IS NOT NULL OR RT_price IS NOT NULL)
+          AND (DA_price IS NOT NULL OR D1_price_T_minus_2 IS NOT NULL OR RT_price IS NOT NULL)
         ORDER BY ref_date
     """
     
@@ -113,13 +113,13 @@ def show_price_data(station_id, month_filter, year_filter):
         df['年份'] = str(year_filter)
         
         # 格式化价格为6位小数
-        price_columns = ['D1_price', 'DA_price', 'RT_price']
+        price_columns = ['D1_price_T_minus_2', 'DA_price', 'RT_price']
         for col in price_columns:
             if col in df.columns:
                 df[col] = df[col].apply(lambda x: f"{x:.6f}" if pd.notna(x) else '')
         
         df = df.rename(columns={
-            'D1_price': 'D1-合约电价(元/kWh)',
+            'D1_price_T_minus_2': 'D1-合约电价(元/kWh)',
             'DA_price': 'DA日前节点电价(元/kWh)',
             'RT_price': 'RT实时节点电价(元/kWh)'
         })
