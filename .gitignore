@@ -1,8 +1,8 @@
 # 电力交易决策 Agent (模型 A) v24.0 - .gitignore
 
-# 数据库文件
-data/*.db
+# 数据库文件（保留主要数据库，排除备份和示例）
 data/*.sqlite
+data/imports/*
 
 # 导入文件归档
 data/imports/*
