@@ -4,15 +4,41 @@
 import streamlit as st
 import sys
 import os
+import sqlite3
 
 # 添加项目根目录到路径
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from config import VERSION, SYSTEM_NAME, init_directories
+from config import VERSION, SYSTEM_NAME, init_directories, DATABASE_PATH, SCHEMA_PATH
 from pages import decision_page, history_page, backtest_page, data_ingestion, model_config
 
 # 初始化目录
 init_directories()
+
+def init_database_if_needed():
+    """检查数据库是否存在，如果不存在则初始化"""
+    if not os.path.exists(DATABASE_PATH):
+        st.info("正在初始化数据库...")
+        try:
+            # 连接数据库（会自动创建）
+            conn = sqlite3.connect(DATABASE_PATH)
+            cursor = conn.cursor()
+            
+            # 使用 executescript 执行完整脚本
+            with open(SCHEMA_PATH, 'r', encoding='utf-8') as f:
+                sql_script = f.read()
+            
+            conn.executescript(sql_script)
+            conn.commit()
+            st.success("数据库初始化完成")
+        except Exception as e:
+            st.error(f"数据库初始化失败: {e}")
+        finally:
+            if conn:
+                conn.close()
+
+# 初始化数据库（如果需要）
+init_database_if_needed()
 
 # 页面配置
 st.set_page_config(
